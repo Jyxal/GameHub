@@ -1,5 +1,6 @@
+
 import { app, BrowserWindow, ipcMain, session, type IpcMainInvokeEvent } from 'electron'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { registerDeviceHub, type DeviceHubHandle } from './device-hub/index.js'
@@ -23,20 +24,66 @@ function isTrustedRendererUrl(candidate: string): boolean {
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {
   const senderUrl = event.senderFrame?.url
+
   if (!senderUrl || !isTrustedRendererUrl(senderUrl)) {
     throw new Error('Blocked IPC request from an untrusted renderer.')
   }
 }
 
-function logDiagnostic(message: string): void {
+function logDiagnostic(
+  message: string,
+  level: 'INFO' | 'WARN' | 'ERROR' = 'INFO',
+): void {
   try {
     const logDirectory = app.getPath('logs')
     mkdirSync(logDirectory, { recursive: true })
-    appendFileSync(join(logDirectory, 'gamehub.log'), `${new Date().toISOString()} ${message}\n`, 'utf8')
+
+    const logFile = join(logDirectory, 'gamehub.log')
+    const maxSize = 10 * 1024 * 1024 // 10 MB
+
+    if (existsSync(logFile)) {
+      const stat = statSync(logFile)
+
+      if (stat.size >= maxSize) {
+        // En eski yedeği sil.
+        const oldestBackup = join(logDirectory, 'gamehub.log.5')
+
+        if (existsSync(oldestBackup)) {
+          unlinkSync(oldestBackup)
+        }
+
+        // Yedekleri en eskiden başlayarak kaydır.
+        for (let i = 4; i >= 1; i--) {
+          const oldFile = join(logDirectory, `gamehub.log.${i}`)
+          const newFile = join(logDirectory, `gamehub.log.${i + 1}`)
+
+          if (existsSync(oldFile)) {
+            if (existsSync(newFile)) {
+              unlinkSync(newFile)
+            }
+
+            renameSync(oldFile, newFile)
+          }
+        }
+
+        // Mevcut log dosyasını ilk yedek olarak taşı.
+        const firstBackup = join(logDirectory, 'gamehub.log.1')
+
+        if (existsSync(firstBackup)) {
+          unlinkSync(firstBackup)
+        }
+
+        renameSync(logFile, firstBackup)
+      }
+    }
+
+    const logEntry = `${new Date().toISOString()} [${level}] ${message}\n`
+    appendFileSync(logFile, logEntry, 'utf8')
   } catch {
     // Logging must never prevent the app from opening.
   }
 }
+
 function createMainWindow(): void {
   const mainWindow = new BrowserWindow({
     width: 1440,
@@ -78,6 +125,7 @@ app.whenReady().then(() => {
 
   app.on('web-contents-created', (_event, contents) => {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
     contents.on('will-navigate', (event, navigationUrl) => {
       if (!isTrustedRendererUrl(navigationUrl)) event.preventDefault()
     })
@@ -103,4 +151,3 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
-
